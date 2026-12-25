@@ -5,16 +5,29 @@ Safetensors (HF Transformers) and GGUF backends.
 
 ## Installation
 
+Each OS has a matching script: **install**, **uninstall**, **run GUI**.
+
+| Action | Windows (double-click) | Linux |
+|--------|------------------------|-------|
+| Install | `install_deps.cmd` | `./install_deps.sh` |
+| Uninstall | `uninstall_deps.cmd` | `./uninstall_deps.sh` |
+| Run GUI | `run_gui.cmd` | `./run_gui.sh` |
+
 ### Windows
-Double-click `install_deps.cmd` (installs CUDA PyTorch + dependencies).
-`uninstall_deps.cmd` removes them.
+Double-click `install_deps.cmd` — installs CUDA PyTorch + dependencies.
+`uninstall_deps.cmd` removes them; `run_gui.cmd` opens the GUI.
 
 ### Linux
 ```bash
-python3 -m venv .venv && source .venv/bin/activate
-pip install torch --index-url https://download.pytorch.org/whl/cu121   # CUDA; CPU: drop --index-url
-pip install -r requirements.txt
+chmod +x install_deps.sh run_gui.sh uninstall_deps.sh   # first time only
+./install_deps.sh                                        # CUDA PyTorch + deps + venv
+./run_gui.sh                                             # launch the GUI
+./uninstall_deps.sh                                      # remove deps
 ```
+
+The Linux script creates a `.venv` (required — system pip is PEP 668
+locked) and warns if Tkinter is missing (`sudo apt install python3-tk`).
+CPU-only: edit `install_deps.sh` to drop `--index-url`.
 
 > `--device auto` uses the GPU when available, so the same commands run on both OS.
 
