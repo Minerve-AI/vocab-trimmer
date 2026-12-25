@@ -5,24 +5,33 @@ Safetensors (HF Transformers) and GGUF backends.
 
 ## Installation
 
+### Windows
+Double-click `install_deps.cmd` (installs CUDA PyTorch + dependencies).
+`uninstall_deps.cmd` removes them.
+
+### Linux
 ```bash
+python3 -m venv .venv && source .venv/bin/activate
+pip install torch --index-url https://download.pytorch.org/whl/cu121   # CUDA; CPU: drop --index-url
 pip install -r requirements.txt
 ```
+
+> `--device auto` uses the GPU when available, so the same commands run on both OS.
 
 ## Usage
 
 ### GUI
 ```bash
-python vocab_trimmer.py --gui
+python vocab_runner.py --gui
 ```
 
 ### CLI (headless)
 ```bash
 # Default trimming (keeps Latin + Greek)
-python vocab_trimmer.py --model Qwen/Qwen3-0.6B --output ./output
+python vocab_runner.py --model Qwen/Qwen3-0.6B --output ./output
 
 # Custom scripts
-python vocab_trimmer.py \
+python vocab_runner.py \
     --model /path/to/my/model \
     --output ./output \
     --keep Latin Greek \
@@ -34,13 +43,14 @@ python vocab_trimmer.py \
 ```
 
 ### GGUF trimming
-Point `--input` at a `.gguf` file (single file or one part of a split set).
-The tokenizer metadata is re-trimmed and the embedding / LM-head rows are
-row-gathered. For split GGUF sets (model part + n-gram/engram part), run the
-trimmer on each part separately; the n-gram table is passed through untouched.
+Point `--model` at a `.gguf` file and add `--format gguf` (single file or one
+part of a split set). The tokenizer metadata is re-trimmed and the embedding /
+LM-head rows are row-gathered. For split GGUF sets (model part + n-gram/engram
+part), run the trimmer on each part separately; the n-gram table is passed
+through untouched.
 ```bash
-python vocab_trimmer.py --input model-part1.gguf --output out/model-part1.gguf
-python vocab_trimmer.py --input engram-part2.gguf --output out/engram-part2.gguf
+python vocab_runner.py --model model-part1.gguf --format gguf --output out/model-part1.gguf
+python vocab_runner.py --model engram-part2.gguf --format gguf --output out/engram-part2.gguf
 ```
 
 ### Available scripts
@@ -86,7 +96,7 @@ optimize NVIDIA Tensor Cores (RTX 3090+):
 
 ```bash
 # 60234 → 60256 (+22 dummy tokens, never reached)
-python vocab_trimmer.py --model Qwen/Qwen3-0.6B --output ./output --pad-to 64
+python vocab_runner.py --model Qwen/Qwen3-0.6B --output ./output --pad-to 64
 ```
 
 | Value | Usage |
