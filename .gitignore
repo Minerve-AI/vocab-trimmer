@@ -1,0 +1,27 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+
+# Logs
+logs/
+*.log
+
+# Model output / weights
+output/
+*.safetensors
+*.gguf
+*.bin
+*.pt
+*.onnx
+
+# Backups
+*.bak
+
+# OS / editors
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
