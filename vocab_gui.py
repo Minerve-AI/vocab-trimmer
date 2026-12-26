@@ -60,6 +60,7 @@ class App:
         self.trust_remote = tk.BooleanVar(value=True)
         self.load_4bit = tk.BooleanVar(value=False)
         self.pad_to = tk.IntVar(value=0)
+        self.no_id_remap = tk.BooleanVar(value=False)
         self.console_level = tk.StringVar(value="INFO")
 
         # Checkboxes for the scripts
@@ -190,6 +191,12 @@ class App:
                      width=15, state="readonly").grid(row=5, column=1, sticky="w", pady=3)
         ttk.Label(row, text="(0=off, 64=optimal Tensor Cores)",
                   font=("", 8), foreground="gray").grid(row=5, column=2, sticky="w", pady=3)
+
+        ttk.Checkbutton(
+            row, text="Keep original token IDs (no remap) — required for PLE/n-gram models (Qwen4)",
+            variable=self.no_id_remap).grid(row=6, column=0, columnspan=3, sticky="w", pady=3)
+        ttk.Label(row, text="IDs, vocab_size and tensor rows stay untouched; removed tokens are flagged CONTROL.",
+                  font=("", 8), foreground="gray").grid(row=7, column=0, columnspan=3, sticky="w")
 
         # ── 6. Configuration (models folder) ──
         self._section(scrollable, "6. Models folder (shared path)")
@@ -475,8 +482,10 @@ class App:
         # Absolute path for the output
         output_abs = str(Path(output).resolve())
 
+        # -u: child stdout unbuffered. Over a pipe Python block-buffers stdout,
+        # so the log pane would stay empty until the runner exits.
         cmd = [
-            python_exe, runner,
+            python_exe, "-u", runner,
             "--model", model,
             "--output", output_abs,
             "--keep"] + list(keep) + ["--remove"] + list(remove) + [
@@ -485,6 +494,7 @@ class App:
             "--pad-to", str(self.pad_to.get()),
             "--console-level", self.console_level.get(),
             "--format", self.format.get(),
+            *( ["--no-id-remap"] if self.no_id_remap.get() else [] ),
         ]
         if self.format.get() == "gguf" and self.engram_path.get().strip():
             cmd += ["--engram", self.engram_path.get().strip()]

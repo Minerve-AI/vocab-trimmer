@@ -50,6 +50,7 @@ def run(
     fmt: str = "safetensors",
     engram_path: str | None = None,
     engram_output: str | None = None,
+    no_id_remap: bool = False,
 ) -> dict:
     """
     Run the complete trimming pipeline.
@@ -97,6 +98,7 @@ def run(
             console_level=console_level,
             engram_path=engram_path,
             engram_output=engram_output,
+            no_id_remap=no_id_remap,
         )
 
     # 0. Download
@@ -234,6 +236,7 @@ def run_gguf(
     console_level: str = "INFO",
     engram_path: str | None = None,
     engram_output: str | None = None,
+    no_id_remap: bool = False,
 ) -> dict:
     """
     Direct trimming pipeline on a GGUF file.
@@ -245,6 +248,9 @@ def run_gguf(
         remove: scripts to remove
         pad_to: vocabulary padding
         console_level: logging level
+        no_id_remap: keep the original token IDs (no renumbering, no row
+            removal). Required for models whose n-gram/PLE table is addressed
+            by token ID (Qwen4 per_layer_token_embd.weight).
 
     Returns:
         Trimming report (dict).
@@ -339,9 +345,14 @@ def run_gguf(
         keep_idx=keep_idx,
         id_map=id_map,
         pad_to=pad_to,
+        no_remap=no_id_remap,
     )
 
     # 4. Verification
+    # A split output is written as `stem-00001-of-0000N.gguf`, so verification
+    # must target the shard #1 name returned by the writer, not dst_path.
+    out_shards = report.get("output_shards") or [output_path]
+    output_path = out_shards[0]
     log.info("--- 4/5: Verification ---")
     verify_gguf(output_path, report["padded_vocab"])
 
@@ -371,7 +382,9 @@ def run_gguf(
             keep_idx=keep_idx,
             id_map=id_map,
             pad_to=pad_to,
+            no_remap=no_id_remap,
         )
+        engram_output = (engram_report.get("output_shards") or [engram_output])[0]
         verify_gguf(engram_output, engram_report["padded_vocab"])
         log.info("[OK] Engram -> %s (ids identical to model)", engram_output)
 
@@ -390,6 +403,10 @@ def run_gguf(
         "script_counts": script_counts,
         "merges_old": report["merges_old"],
         "merges_new": report["merges_new"],
+        "mode": report.get("mode", "remap"),
+        "ids_remapped": not no_id_remap,
+        "shard_count": report.get("shard_count", 1),
+        "output_shards": report.get("output_shards", [output_path]),
     }
     if engram_path:
         full_report["engram"] = {
@@ -620,6 +637,14 @@ def cli():
         "--engram-output", default=None,
         help="Output path for the trimmed engram part (default: <output>_engram.gguf)",
     )
+    p.add_argument(
+        "--no-id-remap",
+        action="store_true",
+        help="Keep the original token IDs: no renumbering, no tensor row removal. "
+             "Removed tokens are flagged token_type=CONTROL and merges are "
+             "filtered. Required for models whose n-gram/PLE table is indexed by "
+             "token ID (Qwen4 per_layer_token_embd.weight).",
+    )
     p.add_argument("--gui", action="store_true", help="Launch the GUI interface")
     args = p.parse_args()
 
@@ -638,6 +663,7 @@ def cli():
         trust_remote=not args.no_trust,
         load_4bit=args.load_4bit,
         pad_to=args.pad_to,
+        no_id_remap=args.no_id_remap,
         console_level=args.console_level,
         fmt=args.format,
         engram_path=args.engram,

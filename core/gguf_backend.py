@@ -261,16 +261,27 @@ def prune_gguf(
     id_map: Dict[int, int],
     *,
     pad_to: int = 0,
+    no_remap: bool = False,
 ) -> Dict[str, Any]:
     """
     Rewrite a GGUF file with the trimmed vocabulary.
+
+    Two modes:
+      remap (default): kept tokens are renumbered 0..N, vocab tensors are sliced.
+        Saves VRAM on token_embd/output, but changes token IDs.
+      no_remap: token IDs, vocab_size and all tensor rows stay EXACTLY as in the
+        source; removed tokens are only flagged token_type=CONTROL (llama.cpp
+        pruning convention) and the BPE merges are filtered. This is the only
+        mode safe for a model whose n-gram/PLE table is addressed by token ID
+        (Qwen4 `per_layer_token_embd.weight`): the hash inputs must not move.
 
     Args:
         src_path: path of the source .gguf
         dst_path: path of the output .gguf
         keep_idx: sorted list of old indices to keep
         id_map: mapping old_id -> new_id
-        pad_to: padding (0 = no padding)
+        pad_to: padding (0 = no padding), ignored in no_remap mode
+        no_remap: keep original token IDs (see above)
 
     Returns:
         report dict {old_vocab, new_vocab, padded_vocab, merges_kept, ...}
@@ -297,14 +308,27 @@ def prune_gguf(
     }
 
     n_vocab = len(tokens)
-    new_tokens = [tokens[i] for i in keep_idx]
-    new_types = [token_types[i] for i in keep_idx]
-    new_scores = [scores[i] for i in keep_idx]
+    keep_set = set(keep_idx)
+
+    if no_remap:
+        # IDs, vocab_size, specials and tensor rows are left untouched.
+        # Only the token_type of removed entries becomes CONTROL (3).
+        new_tokens = list(tokens)
+        new_scores = list(scores)
+        new_types = [t if i in keep_set else 3 for i, t in enumerate(token_types)]
+        new_vocab = n_vocab
+        padded_vocab = n_vocab
+        log.info("  No-remap mode: IDs and vocab_size unchanged (%d), %d tokens "
+                 "flagged CONTROL", n_vocab, n_vocab - len(keep_idx))
+    else:
+        new_tokens = [tokens[i] for i in keep_idx]
+        new_types = [token_types[i] for i in keep_idx]
+        new_scores = [scores[i] for i in keep_idx]
+        new_vocab = len(keep_idx)
+        padded_vocab = new_vocab
 
     # Padding
-    new_vocab = len(keep_idx)
-    padded_vocab = new_vocab
-    if pad_to > 0 and new_vocab % pad_to != 0:
+    if not no_remap and pad_to > 0 and new_vocab % pad_to != 0:
         padded_vocab = (new_vocab // pad_to + 1) * pad_to
         pad_count = padded_vocab - new_vocab
         for i in range(pad_count):
@@ -314,7 +338,6 @@ def prune_gguf(
         log.info("  Padding: %d -> %d (+%d dummy)", new_vocab, padded_vocab, pad_count)
 
     # Merge filtering (strict rule: L, R, L+R all kept)
-    keep_set = set(keep_idx)
     new_token_set = set(new_tokens)
     new_merges: List[str] = []
     for m_str in merges_raw:
@@ -328,6 +351,10 @@ def prune_gguf(
     log.info("  Merges: %d -> %d", len(merges_raw), len(new_merges))
 
     # Remap special token IDs (tokenizer.ggml.* + arch-specific *.ple.*_token_id)
+    # In no_remap mode id_map is identity, so every special keeps its value
+    # (notably the EOS the engine hardcodes for the PLE context cut).
+    if no_remap:
+        id_map = {i: i for i in range(n_vocab)}
     new_specials: Dict[str, int] = {}
     for key, old_id in specials.items():
         if old_id is not None:
@@ -351,7 +378,17 @@ def prune_gguf(
 
     # --- Writing ---
     Path(dst_path).parent.mkdir(parents=True, exist_ok=True)
-    writer = GGUFWriter(dst_path, arch)
+
+    # Keep the source shard layout in the output.
+    # Shard #1 holds the model (loaded in RAM/VRAM), trailing shards hold the
+    # engram / PLE table (kept on NVMe, mmap'ed by the inference engine).
+    # gguf-py splits greedily: `split_max_tensors` tensors land in shard #1, the
+    # rest overflow to shard #2. Writing shard-1 tensors first and the engram
+    # tensors last reproduces the original 2-file split exactly.
+    n_shard1 = sum(len(r.tensors) for r in readers[:1])
+    n_tail = sum(len(r.tensors) for r in readers[1:])
+    split_max_tensors = n_shard1 if n_tail > 0 else 0
+    writer = GGUFWriter(dst_path, arch, split_max_tensors=split_max_tensors)
 
     # Header / metadata KV
     _skip = {
@@ -429,14 +466,21 @@ def prune_gguf(
     # --- Tensors ---
     # gguf-py >= 0.19 GGUFWriter is a strict state machine: add every KV and
     # tensor-info first, then write header -> kv -> tensor-info -> tensor data.
-    all_tensors = _all_tensors(readers)
-    log.info("  Copying tensors (%d) from %d shard(s)...", len(all_tensors), len(readers))
-    for tensor, owner in all_tensors:
+    # Source order is preserved inside each shard group (sorted() is stable).
+    all_tensors = [(t, r, i) for i, r in enumerate(readers) for t in r.tensors]
+    all_tensors.sort(key=lambda x: x[2])
+    log.info(
+        "  Copying tensors (%d) from %d shard(s) -> output shards: %d (model=%d, engram=%d)",
+        len(all_tensors), len(readers),
+        (1 + (1 if n_tail > 0 else 0)), n_shard1, n_tail,
+    )
+    for tensor, owner, _shard in all_tensors:
         name = tensor.name
         # Row-gather only tensors whose shape[0] == original vocab_size
         # (excludes per_layer_token_embd.weight which has 10M rows for n-grams)
         is_vocab = (
-            name.lower() in ("token_embd.weight", "output.weight")
+            not no_remap
+            and name.lower() in ("token_embd.weight", "output.weight")
             and tensor.shape[-1] == n_vocab
         )
 
@@ -458,14 +502,21 @@ def prune_gguf(
     # then streams every tensor's data (see gguf-py 0.19 WriterState machine).
     writer.write_tensors_to_file()
     writer.close()
-    log.info("  [OK] GGUF written: %s", dst_path)
+
+    out_shards = [str(p) for p in writer.format_shard_names(Path(dst_path))]
+    for p in out_shards:
+        log.info("  [OK] GGUF written: %s", p)
 
     return {
         "old_vocab": n_vocab,
         "new_vocab": new_vocab,
         "padded_vocab": padded_vocab,
+        "mode": "no_remap" if no_remap else "remap",
+        "tokens_removed": n_vocab - len(keep_idx) if no_remap else 0,
         "merges_old": len(merges_raw),
         "merges_new": len(new_merges),
+        "shard_count": len(out_shards),
+        "output_shards": out_shards,
     }
 
 
@@ -554,9 +605,8 @@ def verify_gguf(path: str, expected_vocab: int) -> bool:
     Verify the structure of a pruned GGUF.
     Returns True if everything is OK, raises an exception otherwise.
     """
-    from gguf import GGUFReader
-
-    reader = GGUFReader(path)
+    readers, shard_paths = _open_shards(path)
+    reader = readers[0]
     arch = _meta(reader, "general.architecture")
 
     pfx = _tk_prefix(reader, arch)
@@ -573,12 +623,17 @@ def verify_gguf(path: str, expected_vocab: int) -> bool:
     # Exact names only: per_layer_token_embd.weight (PLE n-gram table) is a
     # passthrough tensor and must not be checked against the vocab size.
     _vocab_tensors = {"token_embd.weight", "output.weight", "token_embd"}
-    for t in reader.tensors:
-        if t.name.lower() in _vocab_tensors:
-            assert t.shape[-1] == expected_vocab, \
-                f"Tensor {t.name} shape[-1]={t.shape[-1]}, expected={expected_vocab}"
+    checked = 0
+    for r in readers:
+        for t in r.tensors:
+            if t.name.lower() in _vocab_tensors:
+                assert t.shape[-1] == expected_vocab, \
+                    f"Tensor {t.name} shape[-1]={t.shape[-1]}, expected={expected_vocab}"
+                checked += 1
+    assert checked, "No vocabulary tensor found in the output shards"
 
-    log.info("  [OK] Verification GGUF: vocab=%d, tensors OK", expected_vocab)
+    log.info("  [OK] Verification GGUF: vocab=%d, tensors OK (%d shard(s))",
+             expected_vocab, len(readers))
     return True
 
 
