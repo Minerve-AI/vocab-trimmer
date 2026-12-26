@@ -266,6 +266,13 @@ def run_gguf(
     log.info("=" * 60)
     log.info("Vocabulary Trimmer v%s [GGUF mode]", VERSION)
     log.info("=" * 60)
+    # GGUF output must be a .gguf FILE; the GUI gives a folder, so append a name.
+    out = Path(output_path)
+    if out.is_dir() or out.suffix.lower() != ".gguf":
+        out = out / (Path(model_path).stem + "-trimmed.gguf")
+        output_path = str(out)
+    out.parent.mkdir(parents=True, exist_ok=True)
+
     log.info("Source : %s", model_path)
     log.info("Output : %s", output_path)
 
