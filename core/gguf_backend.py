@@ -398,10 +398,14 @@ def prune_gguf(
             sample = val[0]
             if isinstance(sample, str):
                 writer.add_array(key, list(val))
-            elif isinstance(sample, (np.uint32, np.int32, int)):
-                writer.add_array(key, [int(x) for x in val])
-            elif isinstance(sample, (np.float32, float)):
-                writer.add_array(key, [float(x) for x in val])
+            elif isinstance(sample, (bool, np.bool_)):
+                writer.add_array(key, np.array(val, dtype=bool))
+            elif isinstance(sample, (np.floating, float)):
+                writer.add_array(key, np.array([float(x) for x in val], dtype=np.float64))
+            elif isinstance(sample, (np.integer, int)):
+                # int64 array: GGUF's int-array default is INT32 and overflows on
+                # big values (e.g. qwen4exp.ple.layer_multipliers).
+                writer.add_array(key, np.array([int(x) for x in val], dtype=np.int64))
             else:
                 writer.add_array(key, list(val))
 
