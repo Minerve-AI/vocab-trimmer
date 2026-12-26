@@ -13,6 +13,7 @@ Main functions:
 """
 from __future__ import annotations
 
+import os
 import struct
 import time
 from pathlib import Path
@@ -98,6 +99,43 @@ def _meta_all(reader) -> Dict[str, Any]:
     }
 
 
+def _shard_paths(path: str) -> List[str]:
+    """Expand a split GGUF (`name-00001-of-00002.gguf`) to all its shards.
+
+    llama.cpp writes each shard with its own header; tensor data is distributed
+    across shards, so every shard must be opened to collect all tensors.
+    Non-split paths return a single-element list.
+    """
+    import re
+    m = re.match(r"^(.*?)(\d{5})-of-(\d{5})(\.gguf)$", path)
+    if not m:
+        return [path]
+    base, _idx, total, ext = m.group(1), m.group(2), m.group(3), m.group(4)
+    paths = [f"{base}{i:05d}-of-{total}{ext}" for i in range(1, int(total) + 1)]
+    missing = [p for p in paths if not os.path.exists(p)]
+    if missing:
+        raise FileNotFoundError(f"Missing GGUF shard(s): {missing}")
+    return paths
+
+
+def _open_shards(path: str):
+    """Return [GGUFReader] for every shard of a (possibly split) GGUF."""
+    from gguf import GGUFReader
+    paths = _shard_paths(path)
+    if len(paths) > 1:
+        log.info("  Split GGUF: %d shards detected", len(paths))
+    return [GGUFReader(p) for p in paths], paths
+
+
+def _all_tensors(readers):
+    """Concatenate tensors from all shards, tagging each with its owner reader."""
+    out = []
+    for r in readers:
+        for t in r.tensors:
+            out.append((t, r))
+    return out
+
+
 def _tk_prefix(reader, arch: str) -> str:
     """Return the tokenizer key prefix actually used by this GGUF.
 
@@ -124,7 +162,8 @@ def load_gguf_vocab(path: str) -> Dict[str, Any]:
     from gguf import GGUFReader, GGUFValueType
 
     log.info("Opening GGUF: %s", path)
-    reader = GGUFReader(path)
+    readers, shard_paths = _open_shards(path)
+    reader = readers[0]
 
     # Architecture
     arch = _meta(reader, "general.architecture", "unknown")
@@ -203,6 +242,8 @@ def load_gguf_vocab(path: str) -> Dict[str, Any]:
         "n_vocab": n_vocab,
         "tensors": tensors,
         "reader": reader,
+        "readers": readers,
+        "shard_paths": shard_paths,
         "embed_tensor": embed_tensor,
         "output_tensor": output_tensor,
         "path": path,
@@ -237,7 +278,8 @@ def prune_gguf(
     from gguf import GGUFWriter, GGUFReader, GGUFValueType
     from gguf.constants import GGML_QUANT_SIZES, GGMLQuantizationType
 
-    reader = GGUFReader(src_path)
+    readers, shard_paths = _open_shards(src_path)
+    reader = readers[0]
     arch = _meta(reader, "general.architecture")
     pfx = _tk_prefix(reader, arch)
 
@@ -380,8 +422,9 @@ def prune_gguf(
     # --- Tensors ---
     # gguf-py >= 0.19 GGUFWriter is a strict state machine: add every KV and
     # tensor-info first, then write header -> kv -> tensor-info -> tensor data.
-    log.info("  Copying tensors (%d)...", len(reader.tensors))
-    for tensor in reader.tensors:
+    all_tensors = _all_tensors(readers)
+    log.info("  Copying tensors (%d) from %d shard(s)...", len(all_tensors), len(readers))
+    for tensor, owner in all_tensors:
         name = tensor.name
         # Row-gather only tensors whose shape[0] == original vocab_size
         # (excludes per_layer_token_embd.weight which has 10M rows for n-grams)
@@ -391,15 +434,10 @@ def prune_gguf(
         )
 
         if is_vocab:
-            data = _row_gather_tensor(reader, tensor, keep_idx, padded_vocab)
+            data = _row_gather_tensor(owner, tensor, keep_idx, padded_vocab)
             log.info("    [prune] %s: %d rows -> %d", name, tensor.shape[-1], padded_vocab)
         else:
-            bpr = _bytes_per_row(tensor)
-            raw = np.frombuffer(
-                reader.data[tensor.data_offset: tensor.data_offset + tensor.n_bytes],
-                dtype=np.uint8,
-            ).reshape(tensor.shape[-1], bpr)
-            data = raw
+            data = _passthrough_tensor(owner, tensor)
 
         writer.add_tensor(
             name, data,
@@ -422,6 +460,35 @@ def prune_gguf(
         "merges_old": len(merges_raw),
         "merges_new": len(new_merges),
     }
+
+
+def _quant_block(tensor):
+    from gguf.constants import GGML_QUANT_SIZES
+    return GGML_QUANT_SIZES[int(tensor.tensor_type)]
+
+
+def _passthrough_tensor(reader, tensor) -> np.ndarray:
+    """Copy a tensor verbatim as a byte-shaped uint8 buffer for GGUFWriter.
+
+    GGUF stores dims fastest-varying first, so the reader shape is the reverse
+    of the writer's logical shape; GGUFWriter then wants the BYTE shape derived
+    from that logical shape via quant_shape_to_byte_shape().
+    """
+    from gguf.constants import GGMLQuantizationType
+    from gguf.quants import quant_shape_to_byte_shape
+
+    logical = tuple(int(x) for x in tensor.shape)[::-1]
+    byte_shape = quant_shape_to_byte_shape(
+        logical, GGMLQuantizationType(int(tensor.tensor_type))
+    )
+    expected = int(np.prod(byte_shape))
+    if int(tensor.n_bytes) != expected:
+        raise ValueError(
+            f"Tensor {tensor.name}: n_bytes={tensor.n_bytes} != expected {expected} "
+            f"(shape {tuple(tensor.shape)}, type {tensor.tensor_type})"
+        )
+    raw = reader.data[tensor.data_offset: tensor.data_offset + tensor.n_bytes]
+    return np.frombuffer(raw, dtype=np.uint8).reshape(byte_shape)
 
 
 def _bytes_per_row(tensor) -> int:
@@ -485,13 +552,15 @@ def verify_gguf(path: str, expected_vocab: int) -> bool:
     reader = GGUFReader(path)
     arch = _meta(reader, "general.architecture")
 
-    tokens = list(_meta(reader, f"{arch}.tokenizer.ggml.tokens"))
+    pfx = _tk_prefix(reader, arch)
+    tokens = list(_meta(reader, f"{pfx}tokens"))
     n_vocab_kv = int(_meta(reader, f"{arch}.vocab_size", 0))
 
     assert len(tokens) == expected_vocab, \
         f"Vocab mismatch: KV={len(tokens)}, expected={expected_vocab}"
-    assert n_vocab_kv == expected_vocab, \
-        f"vocab_size KV={n_vocab_kv}, expected={expected_vocab}"
+    if n_vocab_kv:
+        assert n_vocab_kv == expected_vocab, \
+            f"vocab_size KV={n_vocab_kv}, expected={expected_vocab}"
 
     # Check that the embeddings have the right size
     for t in reader.tensors:
