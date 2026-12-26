@@ -1,0 +1,46 @@
+shards found: ['F:\\ThinkingCap-Qwen4-35B-A3B-RCO-Q4_K_S-00001-of-00002.gguf']
+n_tensors=911 n_fields=72
+general.architecture | [<GGUFValueType.STRING: 8>] | 'qwen4exp'
+general.file_type | [<GGUFValueType.UINT32: 4>] | 14
+general.license | [<GGUFValueType.STRING: 8>] | 'apache-2.0'
+general.name | [<GGUFValueType.STRING: 8>] | 'ThinkingCap Qwen4 35B-A3B'
+general.quantization_version | [<GGUFValueType.UINT32: 4>] | 2
+general.sampling.temp | [<GGUFValueType.FLOAT32: 6>] | 1.0
+general.sampling.top_k | [<GGUFValueType.INT32: 5>] | 20
+general.sampling.top_p | [<GGUFValueType.FLOAT32: 6>] | 0.949999988079071
+general.size_label | [<GGUFValueType.STRING: 8>] | '256x23B'
+general.tags | [<GGUFValueType.ARRAY: 9>, <GGUFValueType.STRING: 8>] | ['image-text-to-text']
+general.type | [<GGUFValueType.STRING: 8>] | 'model'
+qwen4exp.ple.conv_kernel | [<GGUFValueType.UINT32: 4>] | 4
+qwen4exp.ple.eos_token_id | [<GGUFValueType.UINT32: 4>] | 248044
+qwen4exp.ple.head_offsets | [<GGUFValueType.ARRAY: 9>, <GGUFValueType.UINT64: 10>] | [0, 10000019, 20000098, 30000201, 40000322, 50000461, 60000602, 70000771, 80000960, 90001183, 100001
+qwen4exp.ple.head_vocab_sizes | [<GGUFValueType.ARRAY: 9>, <GGUFValueType.UINT64: 10>] | [10000019, 10000079, 10000103, 10000121, 10000139, 10000141, 10000169, 10000189, 10000223, 10000229,
+qwen4exp.ple.heads_per_ngram | [<GGUFValueType.UINT32: 4>] | 8
+qwen4exp.ple.image_token_id | [<GGUFValueType.UINT32: 4>] | 248056
+qwen4exp.ple.layer_multipliers | [<GGUFValueType.ARRAY: 9>, <GGUFValueType.UINT64: 10>] | [23703573157769, 20109073645365, 8052911324071]
+qwen4exp.ple.layers | [<GGUFValueType.ARRAY: 9>, <GGUFValueType.INT32: 5>] | [1]
+qwen4exp.ple.ngram_size | [<GGUFValueType.UINT32: 4>] | 3
+tokenizer.chat_template | [<GGUFValueType.STRING: 8>] | "{#- Qwen4 Jinja chat template for compatibility only. Deliberate omissions:\n    - tool-result orde
+tokenizer.ggml.add_bos_token | [<GGUFValueType.BOOL: 7>] | False
+tokenizer.ggml.add_eos_token | [<GGUFValueType.BOOL: 7>] | False
+tokenizer.ggml.clean_spaces | [<GGUFValueType.BOOL: 7>] | False
+tokenizer.ggml.eos_token_id | [<GGUFValueType.UINT32: 4>] | 248046
+tokenizer.ggml.merges | [<GGUFValueType.ARRAY: 9>, <GGUFValueType.STRING: 8>] | ['Ġ Ġ', 'ĠĠ ĠĠ', 'i n', 'Ġ t', 'ĠĠĠĠ ĠĠĠĠ', 'e r', 'ĠĠ Ġ', 'o n', 'Ġ a', 'r e', 'a t', 's t', 'e n',
+tokenizer.ggml.model | [<GGUFValueType.STRING: 8>] | 'gpt2'
+tokenizer.ggml.padding_token_id | [<GGUFValueType.UINT32: 4>] | 248044
+tokenizer.ggml.pre | [<GGUFValueType.STRING: 8>] | 'qwen4'
+tokenizer.ggml.token_type | [<GGUFValueType.ARRAY: 9>, <GGUFValueType.INT32: 5>] | [1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 
+tokenizer.ggml.tokens | [<GGUFValueType.ARRAY: 9>, <GGUFValueType.STRING: 8>] | ['!', '"', '#', '$', '%', '&', "'", '(', ')', '*', '+', ',', '-', '.', '/', '0', '1', '2', '3', '4',
+--- tensors (first 12) ---
+output.weight shape=[np.uint64(2048), np.uint64(248320)] type=14 n=508559360
+output_hc_down.weight shape=[np.uint64(8192), np.uint64(256)] type=30 n=2097152
+output_hc_norm.weight shape=[np.uint64(8192)] type=0 n=8192
+output_hc_up.weight shape=[np.uint64(256), np.uint64(8192)] type=30 n=2097152
+token_embd.weight shape=[np.uint64(2048), np.uint64(248320)] type=30 n=508559360
+blk.0.attn_qkv_gate.weight shape=[np.uint64(2048), np.uint64(12288)] type=8 n=25165824
+blk.0.ffn_down_exps.weight shape=[np.uint64(512), np.uint64(2048), np.uint64(256)] type=23 n=268435456
+blk.0.ffn_down_shexp.weight shape=[np.uint64(512), np.uint64(2048)] type=8 n=1048576
+blk.0.ffn_gate_exps.weight shape=[np.uint64(2048), np.uint64(512), np.uint64(256)] type=10 n=268435456
+blk.0.ffn_gate_inp.weight shape=[np.uint64(2048), np.uint64(256)] type=0 n=524288
+blk.0.ffn_gate_inp_shexp.weight shape=[np.uint64(2048)] type=0 n=2048
+blk.0.ffn_gate_shexp.weight shape=[np.uint64(2048), np.uint64(512)] type=8 n=1048576

@@ -98,6 +98,20 @@ def _meta_all(reader) -> Dict[str, Any]:
     }
 
 
+def _tk_prefix(reader, arch: str) -> str:
+    """Return the tokenizer key prefix actually used by this GGUF.
+
+    Some quantizers write `general.architecture`-prefixed keys
+    (`qwen4exp.tokenizer.ggml.tokens`), others write bare `tokenizer.ggml.tokens`.
+    Reading the wrong namespace yields empty values.
+    """
+    if reader.get_field(f"{arch}.tokenizer.ggml.tokens") is not None:
+        return f"{arch}.tokenizer.ggml."
+    if reader.get_field("tokenizer.ggml.tokens") is not None:
+        return "tokenizer.ggml."
+    raise ValueError("No tokenizer.ggml.tokens KV key found in GGUF")
+
+
 def load_gguf_vocab(path: str) -> Dict[str, Any]:
     """
     Extract the vocabulary and metadata from a GGUF file.
@@ -115,9 +129,11 @@ def load_gguf_vocab(path: str) -> Dict[str, Any]:
     # Architecture
     arch = _meta(reader, "general.architecture", "unknown")
     log.info("  Architecture: %s", arch)
+    pfx = _tk_prefix(reader, arch)
+    log.info("  Tokenizer namespace: %s", pfx)
 
     # Tokenizer type
-    model_type = _meta(reader, f"{arch}.tokenizer.ggml.model", "")
+    model_type = _meta(reader, f"{pfx}model", "")
     log.info("  Tokenizer model: %s", model_type)
 
     # Guard: only byte-level BPE
@@ -128,21 +144,21 @@ def load_gguf_vocab(path: str) -> Dict[str, Any]:
         )
 
     # Tokens
-    tokens_field = _meta(reader, f"{arch}.tokenizer.ggml.tokens")
+    tokens_field = _meta(reader, f"{pfx}tokens")
     if tokens_field is None:
-        raise ValueError(f"Key {arch}.tokenizer.ggml.tokens missing")
+        raise ValueError(f"Key {pfx}tokens missing")
     tokens: List[str] = list(tokens_field)
     n_vocab = len(tokens)
     log.info("  Vocab: %d tokens", n_vocab)
 
     # Token types
-    token_types = list(_meta(reader, f"{arch}.tokenizer.ggml.token_type", [0] * n_vocab))
+    token_types = list(_meta(reader, f"{pfx}token_type", [0] * n_vocab))
 
     # Scores
-    scores = list(_meta(reader, f"{arch}.tokenizer.ggml.scores", [0.0] * n_vocab))
+    scores = list(_meta(reader, f"{pfx}scores", [0.0] * n_vocab))
 
     # Merges
-    merges_raw = _meta(reader, f"{arch}.tokenizer.ggml.merges", [])
+    merges_raw = _meta(reader, f"{pfx}merges", [])
     merges: List[Tuple[str, str]] = []
     for m in merges_raw:
         parts = m.split(" ", 1)
@@ -155,7 +171,7 @@ def load_gguf_vocab(path: str) -> Dict[str, Any]:
     for key_suffix in ("bos_token_id", "eos_token_id", "padding_token_id",
                        "unknown_token_id", "seperator_token_id",
                        "decoder_start_token_id"):
-        val = _meta(reader, f"{arch}.tokenizer.ggml.{key_suffix}")
+        val = _meta(reader, f"{pfx}{key_suffix}")
         if val is not None:
             specials[key_suffix] = int(val)
 
@@ -223,18 +239,19 @@ def prune_gguf(
 
     reader = GGUFReader(src_path)
     arch = _meta(reader, "general.architecture")
+    pfx = _tk_prefix(reader, arch)
 
-    tokens = list(_meta(reader, f"{arch}.tokenizer.ggml.tokens"))
-    token_types = list(_meta(reader, f"{arch}.tokenizer.ggml.token_type", [0] * len(tokens)))
-    scores = list(_meta(reader, f"{arch}.tokenizer.ggml.scores", [0.0] * len(tokens)))
-    merges_raw = list(_meta(reader, f"{arch}.tokenizer.ggml.merges", []))
+    tokens = list(_meta(reader, f"{pfx}tokens"))
+    token_types = list(_meta(reader, f"{pfx}token_type", [0] * len(tokens)))
+    scores = list(_meta(reader, f"{pfx}scores", [0.0] * len(tokens)))
+    merges_raw = list(_meta(reader, f"{pfx}merges", []))
     specials = {
-        "bos_token_id": _meta(reader, f"{arch}.tokenizer.ggml.bos_token_id"),
-        "eos_token_id": _meta(reader, f"{arch}.tokenizer.ggml.eos_token_id"),
-        "padding_token_id": _meta(reader, f"{arch}.tokenizer.ggml.padding_token_id"),
-        "unknown_token_id": _meta(reader, f"{arch}.tokenizer.ggml.unknown_token_id"),
-        "seperator_token_id": _meta(reader, f"{arch}.tokenizer.ggml.seperator_token_id"),
-        "decoder_start_token_id": _meta(reader, f"{arch}.tokenizer.ggml.decoder_start_token_id"),
+        "bos_token_id": _meta(reader, f"{pfx}bos_token_id"),
+        "eos_token_id": _meta(reader, f"{pfx}eos_token_id"),
+        "padding_token_id": _meta(reader, f"{pfx}padding_token_id"),
+        "unknown_token_id": _meta(reader, f"{pfx}unknown_token_id"),
+        "seperator_token_id": _meta(reader, f"{pfx}seperator_token_id"),
+        "decoder_start_token_id": _meta(reader, f"{pfx}decoder_start_token_id"),
     }
 
     n_vocab = len(tokens)
@@ -281,7 +298,7 @@ def prune_gguf(
     # Remap of arch-specific *_token_id keys (e.g. qwen4exp.ple.eos_token_id)
     extra_token_ids: Dict[str, int] = {}
     for meta_key, meta_val in _meta_all(reader).items():
-        if meta_key.endswith("_token_id") and f"{arch}.tokenizer.ggml." not in meta_key:
+        if meta_key.endswith("_token_id") and pfx not in meta_key:
             old_id = int(meta_val)
             new_id = id_map.get(old_id)
             if new_id is not None:
@@ -296,17 +313,22 @@ def prune_gguf(
 
     # Header / metadata KV
     _skip = {
-        f"{arch}.tokenizer.ggml.tokens",
-        f"{arch}.tokenizer.ggml.token_type",
-        f"{arch}.tokenizer.ggml.scores",
-        f"{arch}.tokenizer.ggml.merges",
-        f"{arch}.tokenizer.ggml.bos_token_id",
-        f"{arch}.tokenizer.ggml.eos_token_id",
-        f"{arch}.tokenizer.ggml.padding_token_id",
-        f"{arch}.tokenizer.ggml.unknown_token_id",
-        f"{arch}.tokenizer.ggml.seperator_token_id",
-        f"{arch}.tokenizer.ggml.decoder_start_token_id",
+        f"{pfx}tokens",
+        f"{pfx}token_type",
+        f"{pfx}scores",
+        f"{pfx}merges",
+        f"{pfx}bos_token_id",
+        f"{pfx}eos_token_id",
+        f"{pfx}padding_token_id",
+        f"{pfx}unknown_token_id",
+        f"{pfx}seperator_token_id",
+        f"{pfx}decoder_start_token_id",
         f"{arch}.vocab_size",
+        "tokenizer.ggml.tokens", "tokenizer.ggml.token_type",
+        "tokenizer.ggml.scores", "tokenizer.ggml.merges",
+        "tokenizer.ggml.bos_token_id", "tokenizer.ggml.eos_token_id",
+        "tokenizer.ggml.padding_token_id", "tokenizer.ggml.unknown_token_id",
+        "tokenizer.ggml.seperator_token_id", "tokenizer.ggml.decoder_start_token_id",
         "general.architecture",  # already set by GGUFWriter.__init__
     }
 
@@ -314,7 +336,7 @@ def prune_gguf(
         if key in _skip:
             continue
         # Remap of *_token_id keys (e.g. qwen4exp.ple.eos_token_id)
-        if key.endswith("_token_id") and f"{arch}.tokenizer.ggml." not in key:
+        if key.endswith("_token_id") and pfx not in key:
             continue  # already written via extra_token_ids below
         if key == "general.file_type":
             writer.add_uint32(key, int(val))
@@ -342,14 +364,14 @@ def prune_gguf(
                 writer.add_array(key, list(val))
 
     # Rewrite the modified tokenizer keys
-    writer.add_array(f"{arch}.tokenizer.ggml.tokens", new_tokens)
-    writer.add_array(f"{arch}.tokenizer.ggml.token_type", new_types)
-    writer.add_array(f"{arch}.tokenizer.ggml.scores", new_scores)
-    writer.add_array(f"{arch}.tokenizer.ggml.merges", new_merges)
+    writer.add_array(f"{pfx}tokens", new_tokens)
+    writer.add_array(f"{pfx}token_type", new_types)
+    writer.add_array(f"{pfx}scores", new_scores)
+    writer.add_array(f"{pfx}merges", new_merges)
     writer.add_uint32(f"{arch}.vocab_size", padded_vocab)
 
     for key, new_id in new_specials.items():
-        writer.add_uint32(f"{arch}.tokenizer.ggml.{key}", new_id)
+        writer.add_uint32(f"{pfx}{key}", new_id)
 
     # Arch-specific token ids (e.g. qwen4exp.ple.eos_token_id), remapped
     for key, new_id in extra_token_ids.items():
