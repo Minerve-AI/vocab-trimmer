@@ -569,9 +569,12 @@ def verify_gguf(path: str, expected_vocab: int) -> bool:
         assert n_vocab_kv == expected_vocab, \
             f"vocab_size KV={n_vocab_kv}, expected={expected_vocab}"
 
-    # Check that the embeddings have the right size
+    # Check that the embeddings have the right size.
+    # Exact names only: per_layer_token_embd.weight (PLE n-gram table) is a
+    # passthrough tensor and must not be checked against the vocab size.
+    _vocab_tensors = {"token_embd.weight", "output.weight", "token_embd"}
     for t in reader.tensors:
-        if "token_embd" in t.name.lower() or t.name.lower() == "output.weight":
+        if t.name.lower() in _vocab_tensors:
             assert t.shape[-1] == expected_vocab, \
                 f"Tensor {t.name} shape[-1]={t.shape[-1]}, expected={expected_vocab}"
 
