@@ -48,6 +48,8 @@ def run(
     pad_to: int = 0,
     console_level: str = "INFO",
     fmt: str = "safetensors",
+    engram_path: str | None = None,
+    engram_output: str | None = None,
 ) -> dict:
     """
     Run the complete trimming pipeline.
@@ -93,6 +95,8 @@ def run(
             remove=remove,
             pad_to=pad_to,
             console_level=console_level,
+            engram_path=engram_path,
+            engram_output=engram_output,
         )
 
     # 0. Download
@@ -228,6 +232,8 @@ def run_gguf(
     remove: Set[str] | None = None,
     pad_to: int = 0,
     console_level: str = "INFO",
+    engram_path: str | None = None,
+    engram_output: str | None = None,
 ) -> dict:
     """
     Direct trimming pipeline on a GGUF file.
@@ -329,8 +335,38 @@ def run_gguf(
     )
 
     # 4. Verification
-    log.info("--- 4/4: Verification ---")
+    log.info("--- 4/5: Verification ---")
     verify_gguf(output_path, report["padded_vocab"])
+
+    # 5. Engram part (optional): reuse the SAME id_map so IDs stay identical
+    engram_report = None
+    if engram_path:
+        log.info("--- 5/5: Engram part (same id_map) ---")
+        engram_data = load_gguf_vocab(engram_path)
+        # Guarantee identical vocabulary before applying the shared mapping
+        if engram_data["n_vocab"] != n_vocab:
+            raise ValueError(
+                f"Engram vocab ({engram_data['n_vocab']}) != model vocab "
+                f"({n_vocab}): the two parts must share the same tokenizer."
+            )
+        if engram_data["tokens"] != tokens:
+            raise ValueError(
+                "Engram token list differs from the model token list: "
+                "cannot guarantee identical IDs. Aborting."
+            )
+        if engram_output is None:
+            engram_output = str(Path(output_path).with_name(
+                Path(output_path).stem + "_engram.gguf"
+            ))
+        engram_report = prune_gguf(
+            src_path=engram_path,
+            dst_path=engram_output,
+            keep_idx=keep_idx,
+            id_map=id_map,
+            pad_to=pad_to,
+        )
+        verify_gguf(engram_output, engram_report["padded_vocab"])
+        log.info("[OK] Engram -> %s (ids identical to model)", engram_output)
 
     # Final report
     full_report = {
@@ -348,6 +384,14 @@ def run_gguf(
         "merges_old": report["merges_old"],
         "merges_new": report["merges_new"],
     }
+    if engram_path:
+        full_report["engram"] = {
+            "source": engram_path,
+            "output": engram_output,
+            "new_vocab": engram_report["new_vocab"],
+            "padded_vocab": engram_report["padded_vocab"],
+            "ids_identical_to_model": True,
+        }
 
     out = Path(output_path)
     report_path = out.parent / "report.json"
@@ -561,6 +605,14 @@ def cli():
         choices=["safetensors", "gguf"],
         help="Input format (safetensors|gguf)",
     )
+    p.add_argument(
+        "--engram", default=None,
+        help="Engram/n-gram GGUF part to trim with the SAME id_map (GGUF mode)",
+    )
+    p.add_argument(
+        "--engram-output", default=None,
+        help="Output path for the trimmed engram part (default: <output>_engram.gguf)",
+    )
     p.add_argument("--gui", action="store_true", help="Launch the GUI interface")
     args = p.parse_args()
 
@@ -581,6 +633,8 @@ def cli():
         pad_to=args.pad_to,
         console_level=args.console_level,
         fmt=args.format,
+        engram_path=args.engram,
+        engram_output=args.engram_output,
     )
 
 

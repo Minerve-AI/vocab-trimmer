@@ -52,6 +52,8 @@ class App:
         # Variables
         self.model_path = tk.StringVar()
         self.output_path = tk.StringVar()
+        self.format = tk.StringVar(value="safetensors")
+        self.engram_path = tk.StringVar()
         self.hf_url = tk.StringVar()
         self.device = tk.StringVar(value="auto")
         self.dtype = tk.StringVar(value="auto")
@@ -113,6 +115,20 @@ class App:
         ttk.Button(row, text="Browse", command=self._browse_model).pack(side="left")
         ttk.Label(row, text="Local path or HF name (e.g. Qwen/Qwen3-0.6B)",
                   font=("", 8), foreground="gray").pack(side="left", padx=(5, 0))
+
+        # Format + engram part (GGUF split sets: model + engram)
+        gg_row = ttk.Frame(scrollable)
+        gg_row.pack(fill="x", padx=10, pady=(4, 0))
+        ttk.Label(gg_row, text="Format:").pack(side="left")
+        fmt_cb = ttk.Combobox(gg_row, textvariable=self.format,
+                              values=["safetensors", "gguf"], width=12, state="readonly")
+        fmt_cb.pack(side="left", padx=(4, 10))
+        fmt_cb.bind("<<ComboboxSelected>>", lambda e: self._on_format_change())
+        ttk.Label(gg_row, text="Engram .gguf (optional):").pack(side="left")
+        ttk.Entry(gg_row, textvariable=self.engram_path, width=30).pack(side="left", padx=(4, 5))
+        ttk.Button(gg_row, text="Browse", command=self._browse_engram).pack(side="left")
+        self.engram_hint = ttk.Label(gg_row, text="(GGUF only)", font=("", 8), foreground="gray")
+        self.engram_hint.pack(side="left", padx=(5, 0))
 
         # ── 3. Output folder ──
         self._section(scrollable, "3. Output folder")
@@ -240,10 +256,31 @@ class App:
         ttk.Label(parent, text=title, font=("Segoe UI", 11, "bold")).pack(anchor="w", padx=10, pady=(0, 3))
 
     # ── Browse ────────────────────────────────────────────────────────────
+    def _on_format_change(self):
+        """Toggle GGUF-only widgets (engram) visibility hint."""
+        is_gguf = self.format.get() == "gguf"
+        self.engram_hint.config(
+            text="(GGUF split set: model + engram)" if is_gguf else "(GGUF only)"
+        )
+
     def _browse_model(self):
-        p = filedialog.askdirectory(title="Select the model folder")
+        if self.format.get() == "gguf":
+            p = filedialog.askopenfilename(
+                title="Select the model .gguf",
+                filetypes=[("GGUF files", "*.gguf"), ("All files", "*.*")],
+            )
+        else:
+            p = filedialog.askdirectory(title="Select the model folder")
         if p:
             self.model_path.set(p)
+
+    def _browse_engram(self):
+        p = filedialog.askopenfilename(
+            title="Select the engram .gguf part",
+            filetypes=[("GGUF files", "*.gguf"), ("All files", "*.*")],
+        )
+        if p:
+            self.engram_path.set(p)
 
     def _browse_output(self):
         p = filedialog.askdirectory(title="Select the output folder")
@@ -447,7 +484,10 @@ class App:
             "--dtype", self.dtype.get(),
             "--pad-to", str(self.pad_to.get()),
             "--console-level", self.console_level.get(),
+            "--format", self.format.get(),
         ]
+        if self.format.get() == "gguf" and self.engram_path.get().strip():
+            cmd += ["--engram", self.engram_path.get().strip()]
 
         self._log(f"\nCommand: {' '.join(cmd[:4])} ...")
         self._log("Launching trimming (separate process)…")
