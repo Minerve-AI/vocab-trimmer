@@ -338,7 +338,12 @@ def prune_gguf(
         log.info("  Padding: %d -> %d (+%d dummy)", new_vocab, padded_vocab, pad_count)
 
     # Merge filtering (strict rule: L, R, L+R all kept)
-    new_token_set = set(new_tokens)
+    # In no-remap mode the token array is untouched, so eligibility must be
+    # taken from the kept indices, not from the full (CONTROL-included) list.
+    if no_remap:
+        new_token_set = {tokens[i] for i in keep_idx}
+    else:
+        new_token_set = set(new_tokens)
     new_merges: List[str] = []
     for m_str in merges_raw:
         parts = m_str.split(" ", 1)
