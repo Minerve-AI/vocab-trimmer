@@ -77,6 +77,27 @@ _SKIP_KEYS = {
 }
 
 
+def _meta(reader, key: str, default: Any = None) -> Any:
+    """Read a KV field via gguf-py GGUFReader.fields (compat gguf-py >= 0.10).
+
+    gguf-py 0.19 GGUFReader exposes .fields (OrderedDict[ReaderField]) and
+    get_field(); it has NO .metadata attribute. ReaderField.contents() decodes
+    the value: str for string scalars, int/float for numeric scalars, and a
+    python list for arrays.
+    """
+    field = reader.get_field(key)
+    return field.contents() if field is not None else default
+
+
+def _meta_all(reader) -> Dict[str, Any]:
+    """Return all KV metadata as a plain dict, excluding gguf-py internals."""
+    return {
+        k: f.contents()
+        for k, f in reader.fields.items()
+        if not k.startswith("GGUF.")
+    }
+
+
 def load_gguf_vocab(path: str) -> Dict[str, Any]:
     """
     Extract the vocabulary and metadata from a GGUF file.
@@ -92,11 +113,11 @@ def load_gguf_vocab(path: str) -> Dict[str, Any]:
     reader = GGUFReader(path)
 
     # Architecture
-    arch = reader.metadata.get("general.architecture", "unknown")
+    arch = _meta(reader, "general.architecture", "unknown")
     log.info("  Architecture: %s", arch)
 
     # Tokenizer type
-    model_type = reader.metadata.get(f"{arch}.tokenizer.ggml.model", "")
+    model_type = _meta(reader, f"{arch}.tokenizer.ggml.model", "")
     log.info("  Tokenizer model: %s", model_type)
 
     # Guard: only byte-level BPE
@@ -107,7 +128,7 @@ def load_gguf_vocab(path: str) -> Dict[str, Any]:
         )
 
     # Tokens
-    tokens_field = reader.metadata.get(f"{arch}.tokenizer.ggml.tokens")
+    tokens_field = _meta(reader, f"{arch}.tokenizer.ggml.tokens")
     if tokens_field is None:
         raise ValueError(f"Key {arch}.tokenizer.ggml.tokens missing")
     tokens: List[str] = list(tokens_field)
@@ -115,13 +136,13 @@ def load_gguf_vocab(path: str) -> Dict[str, Any]:
     log.info("  Vocab: %d tokens", n_vocab)
 
     # Token types
-    token_types = list(reader.metadata.get(f"{arch}.tokenizer.ggml.token_type", [0] * n_vocab))
+    token_types = list(_meta(reader, f"{arch}.tokenizer.ggml.token_type", [0] * n_vocab))
 
     # Scores
-    scores = list(reader.metadata.get(f"{arch}.tokenizer.ggml.scores", [0.0] * n_vocab))
+    scores = list(_meta(reader, f"{arch}.tokenizer.ggml.scores", [0.0] * n_vocab))
 
     # Merges
-    merges_raw = reader.metadata.get(f"{arch}.tokenizer.ggml.merges", [])
+    merges_raw = _meta(reader, f"{arch}.tokenizer.ggml.merges", [])
     merges: List[Tuple[str, str]] = []
     for m in merges_raw:
         parts = m.split(" ", 1)
@@ -134,7 +155,7 @@ def load_gguf_vocab(path: str) -> Dict[str, Any]:
     for key_suffix in ("bos_token_id", "eos_token_id", "padding_token_id",
                        "unknown_token_id", "seperator_token_id",
                        "decoder_start_token_id"):
-        val = reader.metadata.get(f"{arch}.tokenizer.ggml.{key_suffix}")
+        val = _meta(reader, f"{arch}.tokenizer.ggml.{key_suffix}")
         if val is not None:
             specials[key_suffix] = int(val)
 
@@ -148,9 +169,11 @@ def load_gguf_vocab(path: str) -> Dict[str, Any]:
     output_tensor = None
     for t in tensors:
         name_lower = t.name.lower()
-        if name_lower == "token_embd.weight" and t.shape[0] == n_vocab:
+        # GGUF reader.shape[0] is the fastest-varying dim (n_embd);
+        # the vocab axis is shape[-1]. Match on shape[-1].
+        if name_lower == "token_embd.weight" and t.shape[-1] == n_vocab:
             embed_tensor = t
-        elif name_lower == "output.weight" and t.shape[0] == n_vocab:
+        elif name_lower == "output.weight" and t.shape[-1] == n_vocab:
             output_tensor = t
 
     return {
@@ -196,22 +219,22 @@ def prune_gguf(
         report dict {old_vocab, new_vocab, padded_vocab, merges_kept, ...}
     """
     from gguf import GGUFWriter, GGUFReader, GGUFValueType
-    from gguf.constants import GGML_QUANT_SIZES, GGUF_TYPE_STRING, GGUF_TYPE_UINT32
+    from gguf.constants import GGML_QUANT_SIZES, GGMLQuantizationType
 
     reader = GGUFReader(src_path)
-    arch = reader.metadata["general.architecture"]
+    arch = _meta(reader, "general.architecture")
 
-    tokens = list(reader.metadata[f"{arch}.tokenizer.ggml.tokens"])
-    token_types = list(reader.metadata.get(f"{arch}.tokenizer.ggml.token_type", [0] * len(tokens)))
-    scores = list(reader.metadata.get(f"{arch}.tokenizer.ggml.scores", [0.0] * len(tokens)))
-    merges_raw = list(reader.metadata.get(f"{arch}.tokenizer.ggml.merges", []))
+    tokens = list(_meta(reader, f"{arch}.tokenizer.ggml.tokens"))
+    token_types = list(_meta(reader, f"{arch}.tokenizer.ggml.token_type", [0] * len(tokens)))
+    scores = list(_meta(reader, f"{arch}.tokenizer.ggml.scores", [0.0] * len(tokens)))
+    merges_raw = list(_meta(reader, f"{arch}.tokenizer.ggml.merges", []))
     specials = {
-        "bos_token_id": reader.metadata.get(f"{arch}.tokenizer.ggml.bos_token_id"),
-        "eos_token_id": reader.metadata.get(f"{arch}.tokenizer.ggml.eos_token_id"),
-        "padding_token_id": reader.metadata.get(f"{arch}.tokenizer.ggml.padding_token_id"),
-        "unknown_token_id": reader.metadata.get(f"{arch}.tokenizer.ggml.unknown_token_id"),
-        "seperator_token_id": reader.metadata.get(f"{arch}.tokenizer.ggml.seperator_token_id"),
-        "decoder_start_token_id": reader.metadata.get(f"{arch}.tokenizer.ggml.decoder_start_token_id"),
+        "bos_token_id": _meta(reader, f"{arch}.tokenizer.ggml.bos_token_id"),
+        "eos_token_id": _meta(reader, f"{arch}.tokenizer.ggml.eos_token_id"),
+        "padding_token_id": _meta(reader, f"{arch}.tokenizer.ggml.padding_token_id"),
+        "unknown_token_id": _meta(reader, f"{arch}.tokenizer.ggml.unknown_token_id"),
+        "seperator_token_id": _meta(reader, f"{arch}.tokenizer.ggml.seperator_token_id"),
+        "decoder_start_token_id": _meta(reader, f"{arch}.tokenizer.ggml.decoder_start_token_id"),
     }
 
     n_vocab = len(tokens)
@@ -257,7 +280,7 @@ def prune_gguf(
 
     # Remap of arch-specific *_token_id keys (e.g. qwen4exp.ple.eos_token_id)
     extra_token_ids: Dict[str, int] = {}
-    for meta_key, meta_val in reader.metadata.items():
+    for meta_key, meta_val in _meta_all(reader).items():
         if meta_key.endswith("_token_id") and f"{arch}.tokenizer.ggml." not in meta_key:
             old_id = int(meta_val)
             new_id = id_map.get(old_id)
@@ -284,17 +307,16 @@ def prune_gguf(
         f"{arch}.tokenizer.ggml.seperator_token_id",
         f"{arch}.tokenizer.ggml.decoder_start_token_id",
         f"{arch}.vocab_size",
+        "general.architecture",  # already set by GGUFWriter.__init__
     }
 
-    for key, val in reader.metadata.items():
+    for key, val in _meta_all(reader).items():
         if key in _skip:
             continue
         # Remap of *_token_id keys (e.g. qwen4exp.ple.eos_token_id)
         if key.endswith("_token_id") and f"{arch}.tokenizer.ggml." not in key:
             continue  # already written via extra_token_ids below
-        if key == "general.architecture":
-            writer.add_string(key, val)
-        elif key == "general.file_type":
+        if key == "general.file_type":
             writer.add_uint32(key, int(val))
         elif key in extra_token_ids:
             writer.add_uint32(key, extra_token_ids[key])
@@ -329,7 +351,13 @@ def prune_gguf(
     for key, new_id in new_specials.items():
         writer.add_uint32(f"{arch}.tokenizer.ggml.{key}", new_id)
 
+    # Arch-specific token ids (e.g. qwen4exp.ple.eos_token_id), remapped
+    for key, new_id in extra_token_ids.items():
+        writer.add_uint32(key, new_id)
+
     # --- Tensors ---
+    # gguf-py >= 0.19 GGUFWriter is a strict state machine: add every KV and
+    # tensor-info first, then write header -> kv -> tensor-info -> tensor data.
     log.info("  Copying tensors (%d)...", len(reader.tensors))
     for tensor in reader.tensors:
         name = tensor.name
@@ -337,19 +365,31 @@ def prune_gguf(
         # (excludes per_layer_token_embd.weight which has 10M rows for n-grams)
         is_vocab = (
             name.lower() in ("token_embd.weight", "output.weight")
-            and tensor.shape[0] == n_vocab
+            and tensor.shape[-1] == n_vocab
         )
 
         if is_vocab:
-            # Row-gather
-            new_tensor = _row_gather_tensor(reader, tensor, keep_idx, padded_vocab)
-            writer.add_tensor(name, new_tensor)
-            log.info("    [prune] %s: %d rows -> %d", name, tensor.shape[0], padded_vocab)
+            data = _row_gather_tensor(reader, tensor, keep_idx, padded_vocab)
+            log.info("    [prune] %s: %d rows -> %d", name, tensor.shape[-1], padded_vocab)
         else:
-            # Passthrough
-            raw = reader.data[tensor.data_offset: tensor.data_offset + tensor.n_bytes]
-            writer.add_tensor_raw_data(name, tensor.tensor_type, tensor.shape, raw)
+            bpr = _bytes_per_row(tensor)
+            raw = np.frombuffer(
+                reader.data[tensor.data_offset: tensor.data_offset + tensor.n_bytes],
+                dtype=np.uint8,
+            ).reshape(tensor.shape[-1], bpr)
+            data = raw
 
+        writer.add_tensor(
+            name, data,
+            raw_shape=tuple(data.shape),
+            raw_dtype=GGMLQuantizationType(int(tensor.tensor_type)),
+        )
+
+    writer.write_header_to_file()
+    writer.write_kv_data_to_file()
+    # write_tensors_to_file() internally emits the tensor-info section first,
+    # then streams every tensor's data (see gguf-py 0.19 WriterState machine).
+    writer.write_tensors_to_file()
     writer.close()
     log.info("  [OK] GGUF written: %s", dst_path)
 
@@ -362,43 +402,48 @@ def prune_gguf(
     }
 
 
-def _row_gather_tensor(reader, tensor, keep_idx: List[int], padded_vocab: int) -> np.ndarray:
-    """
-    Extract the kept rows from a tensor (works for quantized AND float types).
+def _bytes_per_row(tensor) -> int:
+    """Bytes occupied by ONE row of a GGUF tensor (quantized or float).
+
+    GGML_QUANT_SIZES[type] = (block_size, bytes_per_block) where a block covers
+    `block_size` elements. A row of `cols` elements has cols//block_size blocks.
+    Float types are (1, itemsize) so this reduces to cols*itemsize.
     """
     from gguf.constants import GGML_QUANT_SIZES
 
-    tensor_type = tensor.tensor_type
-    shape = tensor.shape  # numpy shape
-    n_rows = shape[0]
+    # n_embd is the fastest-varying dim = shape[0]; it is the axis packed
+    # contiguously inside each vocab row, so a vocab row spans n_embd elements.
+    n_embd = int(tensor.shape[0])
+    block_size, bytes_per_block = GGML_QUANT_SIZES[int(tensor.tensor_type)]
+    if n_embd % block_size != 0:
+        raise ValueError(
+            f"Tensor {tensor.name}: n_embd={n_embd} not divisible by "
+            f"block_size={block_size}"
+        )
+    return (n_embd // block_size) * bytes_per_block
 
-    # Slice of the raw buffer
+
+def _row_gather_tensor(reader, tensor, keep_idx: List[int], padded_vocab: int) -> np.ndarray:
+    """
+    Extract the kept rows from a tensor (works for quantized AND float types).
+    Returns a uint8 buffer of shape (padded_vocab, bytes_per_row).
+    """
+    # The vocab axis is shape[-1]; the raw buffer packs n_embd (shape[0])
+    # contiguously per vocab row, so (n_vocab, bytes_per_row) is the layout.
+    n_rows = int(tensor.shape[-1])
+    bpr = _bytes_per_row(tensor)
+
+    # Slice of the raw buffer, viewed as (n_rows, bytes_per_row)
     raw = reader.data[tensor.data_offset: tensor.data_offset + tensor.n_bytes]
-
-    # Compute the size of one row in bytes
-    if tensor_type in GGML_QUANT_SIZES:
-        block_size, row_bytes = GGML_QUANT_SIZES[tensor_type]
-    else:
-        # Float types: F32, F16, BF16
-        dtype_map = {
-            0: np.float32,   # GGML_TYPE_F32
-            1: np.float16,   # GGML_TYPE_F16
-            16: np.float32,  # GGML_TYPE_BF16 (stored as f32 on some impls)
-        }
-        np_dtype = dtype_map.get(tensor_type, np.float32)
-        row_bytes = (shape[1] * np.dtype(np_dtype).itemsize)
-        block_size = 1
-
-    # Reshape to (n_rows, row_bytes)
-    tensor_data = np.frombuffer(raw, dtype=np.uint8).reshape(n_rows, row_bytes)
+    tensor_data = np.frombuffer(raw, dtype=np.uint8).reshape(n_rows, bpr)
 
     # Gather
     keep_arr = np.array(keep_idx)
     gathered = tensor_data[keep_arr]
 
-    # Padding (zeros)
+    # Padding (zeroed rows)
     if padded_vocab > len(keep_idx):
-        pad_rows = np.zeros((padded_vocab - len(keep_idx), row_bytes), dtype=np.uint8)
+        pad_rows = np.zeros((padded_vocab - len(keep_idx), bpr), dtype=np.uint8)
         gathered = np.concatenate([gathered, pad_rows], axis=0)
 
     return gathered
@@ -416,10 +461,10 @@ def verify_gguf(path: str, expected_vocab: int) -> bool:
     from gguf import GGUFReader
 
     reader = GGUFReader(path)
-    arch = reader.metadata["general.architecture"]
+    arch = _meta(reader, "general.architecture")
 
-    tokens = list(reader.metadata[f"{arch}.tokenizer.ggml.tokens"])
-    n_vocab_kv = int(reader.metadata.get(f"{arch}.vocab_size", 0))
+    tokens = list(_meta(reader, f"{arch}.tokenizer.ggml.tokens"))
+    n_vocab_kv = int(_meta(reader, f"{arch}.vocab_size", 0))
 
     assert len(tokens) == expected_vocab, \
         f"Vocab mismatch: KV={len(tokens)}, expected={expected_vocab}"
@@ -429,8 +474,8 @@ def verify_gguf(path: str, expected_vocab: int) -> bool:
     # Check that the embeddings have the right size
     for t in reader.tensors:
         if "token_embd" in t.name.lower() or t.name.lower() == "output.weight":
-            assert t.shape[0] == expected_vocab, \
-                f"Tensor {t.name} shape[0]={t.shape[0]}, expected={expected_vocab}"
+            assert t.shape[-1] == expected_vocab, \
+                f"Tensor {t.name} shape[-1]={t.shape[-1]}, expected={expected_vocab}"
 
     log.info("  [OK] Verification GGUF: vocab=%d, tensors OK", expected_vocab)
     return True
